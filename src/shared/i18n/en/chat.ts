@@ -125,6 +125,10 @@ export default {
   'Verwerfen': 'Discard',
   'Senden (Eingabetaste)': 'Send (Enter)',
 
+  // components/MessageItem.tsx: Aufzeichnung und Transkript einer Besprechung
+  'Aufzeichnung': 'Recording',
+  'In OneDrive öffnen, dort zeigt Microsoft Video und Transkript an': 'Open in OneDrive, where Microsoft shows the video and transcript',
+
   // components/ImageViewer.tsx
   'Verkleinern (−)': 'Zoom out (−)',
   'Einpassen (0)': 'Fit to window (0)',
