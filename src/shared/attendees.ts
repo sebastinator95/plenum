@@ -87,3 +87,18 @@ export function countResponses(list: EventAttendee[]): Record<AttendeeResponse, 
   for (const a of list) n[a.response]++
   return n
 }
+
+// Lässt sich auf den Termin antworten? Nicht als Organisator, nicht bei Absagen und nicht bei eigenen
+// Terminen ohne Organisator (Blocker). me: Adresse des Kontos, in dessen Kalender der Termin steht.
+export function canRespond(ev: { myResponse?: string; isCancelled?: boolean; organizerEmail?: string }, me?: string): boolean {
+  if (ev.isCancelled) return false
+  const r = String(ev.myResponse ?? '').toLowerCase()
+  if (r === 'organizer') return false
+  if (me && ev.organizerEmail && ev.organizerEmail.toLowerCase() === me.toLowerCase()) return false
+  return !!r || !!ev.organizerEmail
+}
+
+// Betreff ohne die Vorsilbe, die Exchange bei Absagen und Änderungen davorsetzt („Abgesagt: Jahresgespräch“)
+export function meetingSubject(subject: string): string {
+  return subject.replace(/^\s*(abgesagt|canceled|cancelled|aktualisiert|updated)\s*:\s*/i, '').trim()
+}

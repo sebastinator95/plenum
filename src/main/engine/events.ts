@@ -1,6 +1,7 @@
 // Anfragen zum Anlegen eines Termins. Ohne Electron-Abhängigkeit, damit die Tests sie direkt laden.
-import type { NewCalendarEvent } from '@shared/types'
+import type { CalendarEvent, EventReply, NewCalendarEvent } from '@shared/types'
 import { msg, t, type Msg } from '@shared/i18n'
+import { mapAttendees } from '@shared/attendees'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
@@ -92,4 +93,49 @@ export async function firstWriter<T>(tries: [string, () => Promise<T>][], texts:
   const list = errors.join('; ')
   const message = !errors.length ? t(texts.noToken) : unclear ? t(texts.unclear, { errors: list }) : `${t(texts.failed)} (${list})`
   throw Object.assign(new Error(message), { status })
+}
+
+// Antwort auf eine Einladung: POST …/events/{id}/accept, tentativelyAccept oder decline
+export const REPLY_ACTION: Record<'graph' | 'outlook', Record<EventReply, string>> = {
+  graph: { accepted: 'accept', tentative: 'tentativelyAccept', declined: 'decline' },
+  outlook: { accepted: 'accept', tentative: 'tentativelyaccept', declined: 'decline' }
+}
+
+export const REPLY_TEXTS: WriteTexts = {
+  noToken: msg('Nicht geantwortet: Die Teams-Web-App hat für dieses Konto noch keinen Kalenderzugriff angefordert. Versuche es in ein paar Minuten erneut.'),
+  failed: msg('Nicht geantwortet'),
+  unclear: msg('Unklar, ob die Antwort angekommen ist ({errors}). Sieh im Kalender nach.')
+}
+
+// Zeitpunkt aus Graph oder Outlook. Mit Prefer: outlook.timezone="UTC" fehlt die Zeitzone, gemeint ist UTC.
+function eventTime(v: string | undefined): number {
+  if (!v) return NaN
+  return Date.parse(v + (/[zZ]|[+-]\d\d:\d\d$/.test(v) ? '' : 'Z'))
+}
+
+// Termin aus Graph (camelCase) oder Outlook REST (PascalCase oder schon camelize't)
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function mapGraphEvent(e: any): CalendarEvent {
+  const organizerEmail: string | undefined = e.organizer?.emailAddress?.address ?? e.Organizer?.EmailAddress?.Address
+  const response: string | undefined = e.responseStatus?.response ?? e.ResponseStatus?.Response
+  const isOrganizer = e.isOrganizer ?? e.IsOrganizer
+  return {
+    id: e.id ?? e.Id,
+    subject: e.subject ?? e.Subject ?? t('(Kein Titel)'),
+    start: eventTime(e.start?.dateTime ?? e.Start?.DateTime),
+    end: eventTime(e.end?.dateTime ?? e.End?.DateTime),
+    isAllDay: !!(e.isAllDay ?? e.IsAllDay),
+    location: e.location?.displayName ?? e.Location?.DisplayName,
+    organizer: e.organizer?.emailAddress?.name ?? e.Organizer?.EmailAddress?.Name,
+    organizerEmail,
+    joinUrl: e.onlineMeeting?.joinUrl ?? e.OnlineMeeting?.JoinUrl ?? e.onlineMeetingUrl ?? undefined,
+    isOnlineMeeting: !!(e.isOnlineMeeting ?? e.IsOnlineMeeting),
+    isCancelled: !!(e.isCancelled ?? e.IsCancelled),
+    showAs: e.showAs ?? e.ShowAs,
+    // Manche Antworten nennen nur isOrganizer, nicht die Antwort „organizer“
+    myResponse: isOrganizer === true && (!response || response.toLowerCase() === 'none') ? 'organizer' : response,
+    isPrivate: (e.sensitivity ?? '') === 'private',
+    iCalUId: e.iCalUId ?? e.ICalUId ?? undefined,
+    attendees: mapAttendees(e.attendees ?? e.Attendees, organizerEmail)
+  }
 }

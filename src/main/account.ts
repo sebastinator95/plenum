@@ -31,6 +31,7 @@ import type {
   Availability,
   CalendarEvent,
   EventAttendees,
+  EventReply,
   NewCalendarEvent,
   MailDraft,
   MailFolder,
@@ -60,6 +61,9 @@ import { analytics } from './analytics'
 import { errorSummary } from '@shared/analytics'
 import { parseRealtimeFrame } from './engine/realtime'
 import { mapAttendees } from '@shared/attendees'
+import { eventBodyText } from '@shared/event-body'
+import { mapGraphEvent } from './engine/events'
+import { advanceHorizon, isActivityRead } from '@shared/activity-read'
 import { OlderCursors } from './older-cursors'
 import { foreignHome, guestSession, parseTenants } from './tenants'
 import { compareText, msg, t } from '@shared/i18n'
@@ -125,6 +129,9 @@ export class AccountService extends EventEmitter<AccountEvents> {
   presence = new Map<string, Presence>()
   me?: Person
   activityHorizon = 0
+  // Einzeln angeklickte Einträge über dem Horizont (siehe activity-read.ts) und die letzte Liste
+  private activityRead = new Set<string>()
+  private activityItems: ActivityItem[] = []
   activityUnread = 0
   private syncStateUrl?: string
   private lastDeltaAt = 0
@@ -1456,29 +1463,7 @@ export class AccountService extends EventEmitter<AccountEvents> {
     const items: any[] = data?.value ?? data?.events ?? (Array.isArray(data) ? data : [])
     return items
       .map((e: any): CalendarEvent => {
-        if (source === 'graph' || source === 'outlook') {
-          const s = e.start?.dateTime ?? e.Start?.DateTime
-          const en = e.end?.dateTime ?? e.End?.DateTime
-          const organizerEmail: string | undefined = e.organizer?.emailAddress?.address ?? e.Organizer?.EmailAddress?.Address
-          return {
-            id: e.id ?? e.Id,
-            subject: e.subject ?? e.Subject ?? t('(Kein Titel)'),
-            start: Date.parse(s + (/[zZ]|[+-]\d\d:\d\d$/.test(s) ? '' : 'Z')),
-            end: Date.parse(en + (/[zZ]|[+-]\d\d:\d\d$/.test(en) ? '' : 'Z')),
-            isAllDay: !!(e.isAllDay ?? e.IsAllDay),
-            location: e.location?.displayName ?? e.Location?.DisplayName,
-            organizer: e.organizer?.emailAddress?.name ?? e.Organizer?.EmailAddress?.Name,
-            organizerEmail,
-            joinUrl: e.onlineMeeting?.joinUrl ?? e.OnlineMeeting?.JoinUrl ?? e.onlineMeetingUrl ?? undefined,
-            isOnlineMeeting: !!(e.isOnlineMeeting ?? e.IsOnlineMeeting),
-            isCancelled: !!(e.isCancelled ?? e.IsCancelled),
-            showAs: e.showAs ?? e.ShowAs,
-            myResponse: e.responseStatus?.response ?? e.ResponseStatus?.Response,
-            isPrivate: (e.sensitivity ?? '') === 'private',
-            iCalUId: e.iCalUId ?? e.ICalUId ?? undefined,
-            attendees: mapAttendees(e.attendees ?? e.Attendees, organizerEmail)
-          }
-        }
+        if (source === 'graph' || source === 'outlook') return mapGraphEvent(e)
         return {
           id: e.objectId ?? e.id ?? e.iCalUID ?? String(Math.random()),
           subject: e.subject ?? t('(Kein Titel)'),
@@ -1505,10 +1490,30 @@ export class AccountService extends EventEmitter<AccountEvents> {
   }
 
   async getEventAttendees(eventId: string): Promise<EventAttendees> {
-    const { data: e } = await this.api.eventDetails(eventId)
+    const { source, data: e } = await this.api.eventDetails(eventId)
     // mt: organizerAddress, Outlook: Organizer, Graph: organizer
     const organizerEmail: string | undefined = e?.organizerAddress || e?.Organizer?.EmailAddress?.Address || e?.organizer?.emailAddress?.address || undefined
-    return { attendees: mapAttendees(e?.attendees ?? e?.Attendees, organizerEmail) ?? [], organizerEmail }
+    let body = eventBodyText(e)
+    if (!body && source === 'mt') {
+      // Fehlt der Text in der Antwort aus mt, über Outlook oder Graph nachfragen. Ohne Text geht es auch.
+      body = eventBodyText(await this.api.eventBody(eventId).catch((err) => log.warn(`[calendar] Einladungstext: ${(err as Error).message}`)))
+    }
+    return { attendees: mapAttendees(e?.attendees ?? e?.Attendees, organizerEmail) ?? [], organizerEmail, body }
+  }
+
+  // Auf eine Einladung antworten, mit Nachricht an den Organisator, wie in Outlook „Jetzt senden“
+  async respondToEvent(eventId: string, reply: EventReply): Promise<void> {
+    const { source } = await this.api.respondToEvent(eventId, reply)
+    log.info(`[calendar] Einladung beantwortet (${reply}) über ${source}`)
+  }
+
+  // Termin zu einer Einladungs-Mail. Fehlt er (schon abgelehnt oder gelöscht), undefined.
+  async getMailEvent(mailId: string): Promise<CalendarEvent | undefined> {
+    const m = await this.api.mailEvent(mailId)
+    const e = m?.event
+    if (!e || typeof e !== 'object') return undefined
+    const ev = mapGraphEvent(e)
+    return ev.id && ev.start && ev.end ? ev : undefined
   }
 
   async createEvent(ev: NewCalendarEvent): Promise<void> {
@@ -1691,9 +1696,8 @@ export class AccountService extends EventEmitter<AccountEvents> {
   async getActivity(): Promise<ActivityItem[]> {
     const res = await this.api.messages('48:notifications', 60)
     const items = (res?.messages ?? []).map((m: any) => mapActivity(m, this.names)).filter(Boolean) as ActivityItem[]
-    for (const it of items) it.read = Number(it.id) <= this.activityHorizon
-    this.activityUnread = items.filter((i) => !i.read).length
-    this.emit('changed')
+    this.activityItems = items
+    this.applyActivityRead()
     return items.sort((a, b) => b.time - a.time)
   }
 
@@ -1737,9 +1741,33 @@ export class AccountService extends EventEmitter<AccountEvents> {
 
   // Ist die Unterhaltung (bzw. der Aktivitätseintrag) einer Mitteilung noch ungelesen?
   isUnread(key: { conversationId: string; kind: NotifyPayload['kind']; activityId?: string }): boolean {
-    if (key.kind === 'activity') return !!key.activityId && Number(key.activityId) > this.activityHorizon
+    if (key.kind === 'activity') return !!key.activityId && !isActivityRead(key.activityId, this.activityHorizon, this.activityRead)
     if (key.kind === 'channel') return !!this.channelIndex.get(key.conversationId)?.unread
     return !!this.chats.get(key.conversationId)?.unread
+  }
+
+  private applyActivityRead(): void {
+    for (const it of this.activityItems) it.read = isActivityRead(it.id, this.activityHorizon, this.activityRead)
+    this.activityUnread = this.activityItems.filter((i) => !i.read).length
+    this.emit('changed')
+  }
+
+  // Ein Eintrag ist angeklickt. Ist damit alles bis zu ihm gelesen, rückt der Horizont auf dem Server
+  // nach, dann gilt das auch in Teams und nach einem Neustart.
+  async markActivityItemRead(id: string): Promise<void> {
+    if (isActivityRead(id, this.activityHorizon, this.activityRead)) return
+    this.activityRead.add(id)
+    const h = advanceHorizon(
+      this.activityItems.map((i) => i.id),
+      this.activityHorizon,
+      this.activityRead
+    )
+    if (h > this.activityHorizon) {
+      await this.api.setConsumptionHorizon('48:notifications', `${h};${Date.now()};${h}`)
+      this.activityHorizon = h
+      for (const r of [...this.activityRead]) if (Number(r) <= h) this.activityRead.delete(r)
+    }
+    this.applyActivityRead()
   }
 
   async markActivityRead(): Promise<void> {
@@ -1748,8 +1776,8 @@ export class AccountService extends EventEmitter<AccountEvents> {
     if (!newest) return
     await this.api.setConsumptionHorizon('48:notifications', `${newest};${Date.now()};${newest}`)
     this.activityHorizon = Number(newest)
-    this.activityUnread = 0
-    this.emit('changed')
+    this.activityRead.clear()
+    this.applyActivityRead()
   }
 
   async getCallHistory(): Promise<CallLogEntry[]> {

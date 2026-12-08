@@ -35,6 +35,8 @@ interface MainState {
   settingsPage: SettingsPage | null
   update: UpdateState | null
   typing: Record<string, { name: string; until: number }>
+  // Zeitpunkt, den der Kalender beim nächsten Öffnen zeigen soll (showInCalendar), danach wieder leer
+  calendarAt?: number
   back: NavEntry[]
   forward: NavEntry[]
   setView(v: View): void
@@ -42,6 +44,8 @@ interface MainState {
   // Unterhaltung eines anderen Kontos öffnen: Konto und Auswahl in einem Schritt
   open(accountId: string, sel: Selection, view?: View): void
   setActiveAccount(id: string): void
+  // Kalender in der Woche dieses Zeitpunkts öffnen
+  showInCalendar(at: number): void
   goBack(): void
   goForward(): void
   // Ohne Bereich öffnet der zuletzt gezeigte
@@ -102,6 +106,10 @@ export const useStore = create<MainState>((set, get) => ({
     set({ activeAccountId: id, back: [...s.back.slice(-50), current(s)], forward: [] })
     void api.setSettings({ activeAccountId: id })
     if (!s.snapshots[id]) void api.getSnapshot(id).then((snap) => snap && useStore.setState((st) => ({ snapshots: { ...st.snapshots, [id]: snap } })))
+  },
+  showInCalendar: (at) => {
+    set({ calendarAt: at })
+    get().setView('calendar')
   },
   goBack: () => {
     const s = get()

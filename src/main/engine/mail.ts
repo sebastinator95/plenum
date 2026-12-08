@@ -3,7 +3,7 @@
 // Outlook REST v2.0 (Mail.ReadWrite und Mail.Send): Nicht jede Sitzung der Web-App holt einen
 // Graph-Token, und senden darf nur der Outlook-Token. Beide verwenden dieselben IDs.
 // Ohne Electron-Abhängigkeit, damit die Tests die Datei direkt laden.
-import type { MailAddress, MailAttachment, MailDraft, MailFile, MailFolder, MailFolderKind, MailMessage, MailSummary } from '@shared/types'
+import type { MailAddress, MailAttachment, MailDraft, MailFile, MailFolder, MailFolderKind, MailMeetingKind, MailMessage, MailSummary } from '@shared/types'
 import type { WriteTexts } from './events'
 import { compareText, msg, t } from '@shared/i18n'
 
@@ -89,6 +89,26 @@ export function mailQueryUrl(api: MailApi, q: MailQuery): string {
 
 export function messageUrl(api: MailApi, id: string): string {
   return `${MAIL_BASE[api]}/messages/${encodeURIComponent(id)}?$select=${select(api, [...SUMMARY, 'ccRecipients', 'replyTo', 'body'])}`
+}
+
+// Die Mail mit ihrem Termin, falls sie eine Besprechungsanfrage ist (eventMessage). Die Zeiten kommen
+// in UTC, wenn die Anfrage Prefer: outlook.timezone="UTC" mitschickt.
+export function mailEventUrl(api: MailApi, id: string): string {
+  const expand = api === 'graph' ? 'microsoft.graph.eventMessage/event' : 'Microsoft.OutlookServices.EventMessage/Event'
+  return `${MAIL_BASE[api]}/messages/${encodeURIComponent(id)}?$select=${api === 'graph' ? 'id' : 'Id'}&$expand=${expand}`
+}
+
+// Art der Besprechungsnachricht. Graph und Outlook nennen den abgeleiteten Typ in @odata.type, wenn die
+// Mail keine gewöhnliche ist: eventMessageRequest, eventMessageResponse, bei Outlook nur EventMessage
+// mit MeetingMessageType (falls mitgeliefert).
+export function mailMeetingKind(m: any): MailMeetingKind | undefined {
+  const type = String(m?.['@odata.type'] ?? '').toLowerCase()
+  if (!type.includes('eventmessage')) return undefined
+  const mt = String(m.meetingMessageType ?? '').toLowerCase()
+  if (type.endsWith('response') || /accepted|declined|tentative|response/.test(mt)) return 'response'
+  if (/cancel/.test(mt)) return 'cancelled'
+  if (/request/.test(type) || /request|updated|forward/.test(mt) || !mt) return 'request'
+  return undefined
 }
 
 // Alle Mails eines Verlaufs, über alle Ordner, mit Absender und Zeit. Für die Anhänge je Nachricht in der
@@ -197,6 +217,7 @@ export function mapMessage(m: any, accountId: string, attachments: MailAttachmen
     bodyType: type,
     body: String(m.body?.content ?? ''),
     attachments,
+    ...(mailMeetingKind(m) ? { meeting: mailMeetingKind(m) } : {}),
     inlineImages
   }
 }

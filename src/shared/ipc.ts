@@ -6,6 +6,7 @@ import type {
   BridgeMessage,
   CalendarEvent,
   EventAttendees,
+  EventReply,
   ChatFile,
   NewCalendarEvent,
   MailAttachmentsSaved,
@@ -86,6 +87,8 @@ export interface ApiMethods {
   // Teilnehmer eines Termins, wenn die Liste aus getCalendar keine hatte
   getEventAttendees(accountId: string, eventId: string): EventAttendees
   createEvent(accountId: string, event: NewCalendarEvent): void
+  respondToEvent(accountId: string, eventId: string, reply: EventReply): void
+  getMailEvent(accountId: string, mailId: string): CalendarEvent | undefined
   // E-Mail über Graph. Gastmandanten haben kein Postfach.
   // background: vorgeladen, Geöffnetes geht vor
   getMailFolders(accountId: string, background?: boolean): MailFolder[]
@@ -117,6 +120,7 @@ export interface ApiMethods {
   signatureModelAvailable(): boolean
   getActivity(accountId: string): ActivityItem[]
   markActivityRead(accountId: string): void
+  markActivityItemRead(accountId: string, activityId: string): void
   getCallHistory(accountId: string): CallLogEntry[]
 
   joinMeeting(accountId: string, joinUrl: string, opts: { video: boolean; audio: boolean }): void

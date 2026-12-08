@@ -4,7 +4,7 @@ import { OUTLOOK_AUDIENCES, type Family } from './tokens'
 import { guestSession } from '../tenants'
 import { log } from '../log'
 import { uploadAmsImage } from './ams'
-import { firstWriter, graphEventBody, mayTryNextWriter, outlookEventBody } from './events'
+import { firstWriter, graphEventBody, mayTryNextWriter, outlookEventBody, REPLY_ACTION, REPLY_TEXTS } from './events'
 import {
   attachmentBody,
   attachmentUrl,
@@ -20,6 +20,7 @@ import {
   mailQueryUrl,
   messageActionUrl,
   messageUrl,
+  mailEventUrl,
   messagesUrl,
   newDraftBody,
   NO_MAIL_TOKEN,
@@ -32,7 +33,7 @@ import {
   type MailApi,
   type MailQuery
 } from './mail'
-import type { MailDraft, MailFile, MailFolderKind, MailReplyKind, NewCalendarEvent } from '@shared/types'
+import type { EventReply, MailDraft, MailFile, MailFolderKind, MailReplyKind, NewCalendarEvent } from '@shared/types'
 import { msg, t } from '@shared/i18n'
 
 export class ApiError extends Error {
@@ -317,10 +318,10 @@ export class TeamsApi {
       tries.push(['mt', () => this.json('mt', `${this.base('mt')}/v2.0/me/calendars/events/${id}?shouldDecryptData=true`)])
     }
     if (this.engine.tokens.findBearer('outlook.office')) {
-      tries.push(['outlook', () => this.json('outlook', `https://outlook.office.com/api/v2.0/me/events/${id}?$select=Attendees,Organizer`)])
+      tries.push(['outlook', () => this.json('outlook', `https://outlook.office.com/api/v2.0/me/events/${id}?$select=Attendees,Organizer,Body`)])
     }
     if (this.engine.tokens.findBearer('graph.microsoft.com')) {
-      tries.push(['graph', () => this.json('graph', `https://graph.microsoft.com/v1.0/me/events/${id}?$select=attendees,organizer`)])
+      tries.push(['graph', () => this.json('graph', `https://graph.microsoft.com/v1.0/me/events/${id}?$select=attendees,organizer,body`)])
     }
     for (const [name, fn] of tries) {
       try {
@@ -330,6 +331,22 @@ export class TeamsApi {
       }
     }
     throw new ApiError(0, t('Teilnehmer nicht abrufbar ({errors})', { errors: errors.join('; ') || t('kein Token') }))
+  }
+
+  // Nur der Einladungstext, falls die Antwort aus mt keinen hatte. Über Outlook oder Graph, wie vorhanden.
+  async eventBody(eventId: string): Promise<any> {
+    const id = encodeURIComponent(eventId)
+    if (this.engine.tokens.findBearer('outlook.office')) {
+      try {
+        return await this.json('outlook', `https://outlook.office.com/api/v2.0/me/events/${id}?$select=Body`)
+      } catch {
+        /* weiter mit Graph */
+      }
+    }
+    if (this.engine.tokens.findBearer('graph.microsoft.com')) {
+      return this.json('graph', `https://graph.microsoft.com/v1.0/me/events/${id}?$select=body`)
+    }
+    return undefined
   }
 
   // Termin im Kalender dieses Kontos anlegen. Der nächste Weg kommt nur dran, wenn der vorige sicher
@@ -350,6 +367,36 @@ export class TeamsApi {
     }
     try {
       return await firstWriter(tries)
+    } catch (e) {
+      throw new ApiError((e as { status?: number }).status ?? 0, (e as Error).message)
+    }
+  }
+
+  // Auf eine Einladung antworten. Die ID aus mt gilt auch bei Graph und Outlook (siehe eventDetails).
+  // Der nächste Weg nur, wenn der vorige sicher nichts verschickt hat. Verlangt der Organisator keine
+  // Antwort, lehnt Exchange sendResponse mit 400 ab: dann ohne Nachricht an ihn.
+  async respondToEvent(eventId: string, reply: EventReply): Promise<{ source: string }> {
+    const id = encodeURIComponent(eventId)
+    const tokens = this.engine.tokens
+    const outlook = tokens.bearerFor(OUTLOOK_AUDIENCES)
+    const send = (sendResponse: boolean) => {
+      const tries: [string, () => Promise<any>][] = []
+      if (tokens.has('graph') || tokens.findBearer('graph.microsoft.com')) {
+        tries.push(['graph', () => this.json('graph', `https://graph.microsoft.com/v1.0/me/events/${id}/${REPLY_ACTION.graph[reply]}`, { method: 'POST', body: { sendResponse } })])
+      }
+      if (outlook) {
+        const headers = { authorization: `Bearer ${outlook}` }
+        tries.push(['outlook', () => this.json('outlook', `https://outlook.office.com/api/v2.0/me/events/${id}/${REPLY_ACTION.outlook[reply]}`, { method: 'POST', body: { SendResponse: sendResponse }, headers })])
+      }
+      return firstWriter(tries, REPLY_TEXTS)
+    }
+    try {
+      try {
+        return await send(true)
+      } catch (e) {
+        if ((e as { status?: number }).status !== 400) throw e
+        return await send(false)
+      }
     } catch (e) {
       throw new ApiError((e as { status?: number }).status ?? 0, (e as Error).message)
     }
@@ -377,7 +424,7 @@ export class TeamsApi {
   // Mit genau dem geprüften Token des eigenen Mandanten (Graph: Adresse oder App-ID als Audience). Vor
   // jedem Versuch prüfen, ob die Sitzung inzwischen als Gast läuft: dann kein fremdes Postfach. Bei 401
   // noch einmal mit dem Token, den die Web-App inzwischen erneuert hat.
-  private async mailRequest<T = any>(api: MailApi, url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  private async mailRequest<T = any>(api: MailApi, url: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
     const tokens = this.engine.tokens
     const current = () => {
       if (guestSession(tokens.me)) throw new ApiError(0, t(FOREIGN_MAIL))
@@ -386,8 +433,8 @@ export class TeamsApi {
     const body = api === 'outlook' && init.body !== undefined ? pascalize(init.body) : init.body
     const send = (token: string): Promise<T> =>
       api === 'graph'
-        ? this.json<T>('graph', url, { ...init, headers: { authorization: `Bearer ${token}` } })
-        : this.json('outlook', url, { ...init, body, headers: { authorization: `Bearer ${token}` } }).then(camelize)
+        ? this.json<T>('graph', url, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` } })
+        : this.json('outlook', url, { ...init, body, headers: { ...init.headers, authorization: `Bearer ${token}` } }).then(camelize)
     const token = current()
     if (!token) throw new ApiError(0, t(NO_MAIL_TOKEN))
     try {
@@ -428,7 +475,7 @@ export class TeamsApi {
 
   // Erster Weg, der klappt. Zum nächsten nur, wenn der vorige sicher nichts getan hat (mayTryNextWriter),
   // auch beim Schreiben: sonst entstünde ein Entwurf doppelt.
-  private async mail<T = any>(build: (api: MailApi) => [string, { method?: string; body?: unknown }?]): Promise<T> {
+  private async mail<T = any>(build: (api: MailApi) => [string, { method?: string; body?: unknown; headers?: Record<string, string> }?]): Promise<T> {
     const apis = this.mailApis(['graph', 'outlook'])
     if (!apis.length) throw new ApiError(0, t(NO_MAIL_TOKEN))
     let last: unknown
@@ -471,6 +518,11 @@ export class TeamsApi {
 
   mailMessage(id: string): Promise<any> {
     return this.mail((api) => [messageUrl(api, id)])
+  }
+
+  // Termin zu einer Einladungs-Mail, Zeiten in UTC
+  mailEvent(id: string): Promise<any> {
+    return this.mail((api) => [mailEventUrl(api, id), { headers: { prefer: 'outlook.timezone="UTC"' } }])
   }
 
   mailConversation(conversationId: string): Promise<any> {

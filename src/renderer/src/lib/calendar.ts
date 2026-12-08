@@ -1,4 +1,5 @@
 import { t } from '@shared/i18n'
+import { meetingSubject } from '@shared/attendees'
 
 // Ganztägige Termine haben kein Zeitpunkt-Datum, sondern Kalendertage. Graph und Outlook liefern sie
 // mit outlook.timezone="UTC" als Mitternacht UTC. In Berlin wäre das 01:00 bis 01:00 am Folgetag,
@@ -168,6 +169,48 @@ export function joinSources<S extends { event: { joinUrl?: string; iCalUId?: str
   const uids = new Set(sources.flatMap((s) => (s.event.joinUrl && s.event.iCalUId ? [s.event.iCalUId.toLowerCase()] : [])))
   const list = sources.filter((s) => s.event.joinUrl || (s.event.iCalUId && uids.has(s.event.iCalUId.toLowerCase())))
   return list.length ? list : sources
+}
+
+// Text mit Links in Stücke teilen, z. B. den Ort „Zoom; https://us02web.zoom.us/j/123?pwd=x“.
+// Satzzeichen am Ende („…/j/123.“ oder „…; Raum 2“) gehören nicht zum Link.
+export function splitLinks(text: string): { text: string; url?: string }[] {
+  const parts: { text: string; url?: string }[] = []
+  let last = 0
+  for (const m of text.matchAll(/\bhttps?:\/\/[^\s<>"]+/gi)) {
+    const url = m[0].replace(/[.,;:!?)\]}'"]+$/, '')
+    const at = m.index ?? 0
+    if (at > last) parts.push({ text: text.slice(last, at) })
+    parts.push({ text: url, url })
+    last = at + url.length
+  }
+  if (last < text.length) parts.push({ text: text.slice(last) })
+  return parts
+}
+
+// Anbieter von Videokonferenzen, deren Link im Ort steht, wenn die Einladung nicht aus Teams kommt
+const MEETING_HOSTS = /(^|\.)(zoom\.us|zoom\.com|zoomgov\.com|meet\.google\.com|webex\.com|teams\.microsoft\.com|teams\.live\.com|gotomeeting\.com|meet\.goto\.com|whereby\.com|meet\.jit\.si)$/i
+
+// Erster Besprechungslink im Text (nur https), sonst undefined
+export function meetingLink(text?: string): string | undefined {
+  if (!text) return undefined
+  for (const p of splitLinks(text)) {
+    if (!p.url) continue
+    try {
+      const u = new URL(p.url)
+      if (u.protocol === 'https:' && MEETING_HOSTS.test(u.hostname)) return p.url
+    } catch {
+      /* kein gültiger Link */
+    }
+  }
+  return undefined
+}
+
+// Termin im Kalender zu einem Hinweis aus dem Aktivitäts-Feed, der nur Betreff und Zeitraum kennt:
+// gleicher Beginn (und Ende, falls bekannt) auf die Minute, bei mehreren der mit gleichem Betreff
+export function findMeetingEvent<E extends { subject: string; start: number; end: number }>(events: E[], m: { subject: string; start: number; end?: number }): E | undefined {
+  const near = events.filter((e) => Math.abs(e.start - m.start) < 60_000 && (m.end === undefined || Math.abs(e.end - m.end) < 60_000))
+  const subject = meetingSubject(m.subject).toLowerCase()
+  return near.find((e) => meetingSubject(e.subject).toLowerCase() === subject) ?? (near.length === 1 ? near[0] : undefined)
 }
 
 // Electron setzt „Error invoking remote method 'api': Error: “ vor jede Meldung aus dem Hauptprozess

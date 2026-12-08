@@ -129,6 +129,8 @@ export default {
   'hat in einer gefolgten Unterhaltung geschrieben': 'wrote in a conversation you follow',
   'hat mit {emoji} reagiert': 'reacted with {emoji}',
   'hat eine Besprechung aktualisiert': 'updated a meeting',
+  'hat eine Besprechung abgesagt': 'canceled a meeting',
+  'hat dich zu einer Besprechung eingeladen': 'invited you to a meeting',
   'über {app}': 'via {app}',
   'Benachrichtigung': 'Notification',
   'hat dich zu einem Team hinzugefügt': 'added you to a team',
@@ -150,6 +152,10 @@ export default {
   'Termin nicht angelegt: Die Teams-Web-App hat für dieses Konto noch keinen Kalenderzugriff angefordert. Versuche es in ein paar Minuten erneut.':
     'Event not created: The Teams web app has not requested calendar access for this account yet. Try again in a few minutes.',
   'Termin nicht angelegt': 'Event not created',
+  'Nicht geantwortet: Die Teams-Web-App hat für dieses Konto noch keinen Kalenderzugriff angefordert. Versuche es in ein paar Minuten erneut.':
+    'Response not sent: the Teams web app has not requested calendar access for this account yet. Try again in a few minutes.',
+  'Nicht geantwortet': 'Response not sent',
+  'Unklar, ob die Antwort angekommen ist ({errors}). Sieh im Kalender nach.': 'Unclear whether the response went through ({errors}). Check your calendar.',
   'Unklar, ob der Termin angelegt wurde ({errors}). Sieh im Kalender nach, bevor du es noch einmal versuchst.':
     'Not sure whether the event was created ({errors}). Check your calendar before you try again.',
 

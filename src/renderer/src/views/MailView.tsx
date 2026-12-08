@@ -37,7 +37,7 @@ import {
   DocumentText20Regular
 } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { MAIL_FILE_LINK, type AccountInfo, type MailAddress, type MailAttachment, type MailFolder, type MailFolderKind, type MailImages, type MailMessage, type MailReplyKind, type MailSummary } from '@shared/types'
+import { MAIL_FILE_LINK, type AccountInfo, type CalendarEvent, type MailAddress, type MailAttachment, type MailFolder, type MailFolderKind, type MailImages, type MailMessage, type MailReplyKind, type MailSummary } from '@shared/types'
 import { t, tn } from '@shared/i18n'
 import { api, onEvent } from '../api'
 import { fmt, listTime, messageTime } from '../lib/format'
@@ -54,6 +54,7 @@ import { useStore } from '../store'
 import { useDarkMode } from '../theme'
 import { MailCompose, type ComposeState, type SentMail } from '../components/MailCompose'
 import { MailAvatar } from '../components/Avatars'
+import { MeetingCard } from '../components/MeetingCard'
 
 type Sel = { kind: 'all' } | { kind: 'folder'; accountId: string; folderId: string; name: string; folderKind?: MailFolderKind }
 // older: über „mehr laden“ geholte ältere Zeilen. Nur die bleiben beim Abgleich der ersten Seite stehen.
@@ -766,6 +767,34 @@ function MailAttachments({ m, onError }: { m: MailMessage; onError: (e?: string)
   )
 }
 
+// Besprechungsanfrage oder -absage: der Termin dazu mit Zusagen, Mit Vorbehalt, Ablehnen
+function MailMeeting({ m, me }: { m: MailMessage; me?: string }): JSX.Element | null {
+  const [event, setEvent] = useState<CalendarEvent>()
+  const [state, setState] = useState<'loading' | 'done' | 'failed'>('loading')
+  useEffect(() => {
+    let alive = true
+    api
+      .getMailEvent(m.accountId, m.id)
+      .then((e) => {
+        if (!alive) return
+        setEvent(e)
+        setState('done')
+      })
+      .catch(() => alive && setState('failed'))
+    return () => {
+      alive = false
+    }
+  }, [m.accountId, m.id])
+  if (state === 'loading') return <Spinner size="tiny" style={{ justifyContent: 'flex-start', margin: '8px 0' }} />
+  if (event) return <MeetingCard accountId={m.accountId} event={event} cancelled={m.meeting === 'cancelled'} me={me} />
+  if (state === 'failed') return <div className="meeting-card meeting-card-note">{t('Der Termin zu dieser Einladung ließ sich nicht laden.')}</div>
+  return (
+    <div className="meeting-card meeting-card-note">
+      {m.meeting === 'cancelled' ? t('Die Besprechung wurde abgesagt.') : t('Der Termin steht nicht (mehr) in deinem Kalender.')}
+    </div>
+  )
+}
+
 function MailReader({
   target,
   account,
@@ -1061,6 +1090,7 @@ function MailReader({
           </div>
         </div>
         )}
+        {m.meeting && m.meeting !== 'response' && <MailMeeting key={`${m.accountId}|${m.id}`} m={m} me={account?.upn} />}
         {m.attachments.length > 0 && <MailAttachments m={m} onError={setError} />}
         {doc.blocked > 0 && !remote && (
           <div className="mail-blocked">

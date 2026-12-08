@@ -1,13 +1,15 @@
-import { Spinner } from '@fluentui/react-components'
+import { Button, Spinner, Tooltip } from '@fluentui/react-components'
+import { CheckmarkCircle20Regular } from '@fluentui/react-icons'
 import { useEffect, useMemo, useState } from 'react'
 import { mergeByTime, type FromAccount } from '@shared/accounts'
 import { t } from '@shared/i18n'
-import type { ActivityItem } from '@shared/types'
+import type { ActivityItem, ActivityMeeting, CalendarEvent } from '@shared/types'
 import { api, onEvent } from '../api'
 import { AccountGroups, AccountTag, GroupToggle, NotLoaded, useAccounts, useGrouped } from '../components/AccountGroups'
 import { PersonAvatar } from '../components/Avatars'
 import { ConversationView } from '../components/ConversationView'
-import { ipcErrorText } from '../lib/calendar'
+import { MeetingCard } from '../components/MeetingCard'
+import { findMeetingEvent, ipcErrorText } from '../lib/calendar'
 import { listTime } from '../lib/format'
 import { prefetchChannel, prefetchChat, useHoverPrefetch } from '../lib/prefetch'
 import { useStore } from '../store'
@@ -42,28 +44,26 @@ export function ActivityView(): JSX.Element {
   useEffect(() => {
     const ids = readyKey.split(',').filter(Boolean)
     let alive = true
-    const seen = new Set<string>()
-    const timers: ReturnType<typeof setTimeout>[] = []
+    // Gelesen ist ein Eintrag erst, wenn man ihn anklickt (wie in Teams), nicht schon beim Ansehen der Liste
     const load = (id: string) =>
       api
         .getActivity(id)
-        .then((items) => {
-          if (!alive) return
-          setLists((l) => ({ ...l, [id]: { items } }))
-          // Angesehen heißt gelesen, wie in Teams: kurz nachdem die erste Liste des Kontos da ist
-          if (seen.has(id)) return
-          seen.add(id)
-          if (items.some((i) => !i.read)) timers.push(setTimeout(() => void api.markActivityRead(id).catch(() => undefined), 2500))
-        })
+        .then((items) => alive && setLists((l) => ({ ...l, [id]: { items } })))
         .catch((e: unknown) => alive && setLists((l) => ({ ...l, [id]: { ...l[id], error: ipcErrorText(e) } })))
     for (const id of ids) void load(id)
     const off = onEvent('activity-updated', (e) => ids.includes(e.accountId) && void load(e.accountId))
     return () => {
       alive = false
       off()
-      timers.forEach(clearTimeout)
     }
   }, [readyKey])
+
+  // Gelesen-Stand sofort in der Liste zeigen, der Abruf danach bestätigt ihn
+  const markRead = (accountId: string, ids?: Set<string>) =>
+    setLists((l) => {
+      const items = l[accountId]?.items
+      return items ? { ...l, [accountId]: { ...l[accountId], items: items.map((i) => (!i.read && (!ids || ids.has(i.id)) ? { ...i, read: true } : i)) } } : l
+    })
 
   const entries = useMemo(() => mergeByTime(accounts.map((a) => ({ accountId: a.id, items: lists[a.id]?.items ?? [] }))), [accounts, lists])
   const selected = activityId ? entries.find((e) => e.accountId === activeId && e.item.id === activityId) : undefined
@@ -71,6 +71,22 @@ export function ActivityView(): JSX.Element {
   const snapshot = useStore((s) => (selected ? s.snapshots[selected.accountId] : undefined))
   const chat = conv ? snapshot?.chats.find((c) => c.id === conv) : undefined
   const channelTeam = conv ? snapshot?.teams.find((t) => t.channels.some((c) => c.id === conv)) : undefined
+
+  // Geöffnet heißt gelesen, auch wenn er über eine Mitteilung aufgeht
+  useEffect(() => {
+    if (!selected || selected.item.read) return
+    markRead(selected.accountId, new Set([selected.item.id]))
+    void api.markActivityItemRead(selected.accountId, selected.item.id).catch(() => undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.accountId, selected?.item.id, selected?.item.read])
+
+  const unread = accounts.filter((a) => lists[a.id]?.items?.some((i) => !i.read))
+  const markAllRead = () => {
+    for (const a of unread) {
+      markRead(a.id)
+      void api.markActivityRead(a.id).catch(() => undefined)
+    }
+  }
 
   // Öffnet den Eintrag im Konto, zu dem er gehört. Kanäle öffnen in der Chat-Ansicht.
   const open = (e: Entry) => {
@@ -101,6 +117,11 @@ export function ActivityView(): JSX.Element {
       <div className="list-pane">
         <div className="list-header">
           <h1>{t('Aktivität')}</h1>
+          {unread.length > 0 && (
+            <Tooltip content={t('Alle als gelesen markieren')} relationship="label">
+              <Button appearance="subtle" icon={<CheckmarkCircle20Regular />} onClick={markAllRead} />
+            </Tooltip>
+          )}
           <GroupToggle setting="groupActivityByAccount" />
         </div>
         <div className={`list-scroll ${grouped ? 'multi' : ''}`}>
@@ -134,6 +155,8 @@ export function ActivityView(): JSX.Element {
       </div>
       {chat && selected ? (
         <ConversationView key={`${selected.accountId}|${chat.id}`} chat={chat} />
+      ) : selected?.item.meeting ? (
+        <MeetingActivity key={`${selected.accountId}|${selected.item.id}`} entry={selected} meeting={selected.item.meeting} />
       ) : (
         <div className="main-pane">
           <div className="empty-state">
@@ -142,6 +165,46 @@ export function ActivityView(): JSX.Element {
         </div>
       )}
     </>
+  )
+}
+
+// Hinweis auf eine Einladung, Änderung oder Absage: den Termin dazu im Kalender suchen, damit sich
+// darauf antworten lässt. Gastmandanten haben keinen Kalender, dann der des Kontos dazu.
+function MeetingActivity({ entry, meeting }: { entry: Entry; meeting: ActivityMeeting }): JSX.Element {
+  const account = useStore((s) => s.accounts.find((a) => a.id === entry.accountId))
+  const parent = useStore((s) => (account?.parentId ? s.accounts.find((a) => a.id === account.parentId) : undefined))
+  const calendarAccount = parent ?? account
+  const calId = calendarAccount?.id ?? entry.accountId
+  const [event, setEvent] = useState<CalendarEvent>()
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    let alive = true
+    const day = new Date(meeting.start)
+    day.setHours(0, 0, 0, 0)
+    api
+      .getCalendar(calId, day.getTime(), day.getTime() + 86_400_000)
+      .then((events) => alive && setEvent(findMeetingEvent(events, meeting)))
+      .catch(() => undefined)
+      .finally(() => alive && setLoading(false))
+    return () => {
+      alive = false
+    }
+    // Neu suchen nur für einen anderen Termin, nicht bei jeder neuen Liste aus dem Feed
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calId, meeting.start, meeting.end, meeting.subject])
+  const it = entry.item
+  return (
+    <div className="main-pane">
+      <div className="meeting-activity">
+        <div className="meeting-activity-head">
+          <PersonAvatar mri={it.actor} name={it.actorName || '?'} size={32} showPresence={false} accountId={entry.accountId} />
+          <span>
+            {it.actorName} {it.title}
+          </span>
+        </div>
+        <MeetingCard accountId={calId} event={event} fallback={meeting} loading={loading} cancelled={meeting.cancelled} me={calendarAccount?.upn} title />
+      </div>
+    </div>
   )
 }
 
@@ -170,6 +233,7 @@ function ActivityRow({ entry, selected, tag, onSelect }: { entry: Entry; selecte
             {it.actorName} {it.title}
           </div>
           <span className="a-time">{listTime(it.time)}</span>
+          {!it.read && <span className="a-dot" role="img" aria-label={t('Ungelesen')} />}
         </div>
         {(tag || it.location) && (
           <div className="a-loc">

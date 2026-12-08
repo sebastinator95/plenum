@@ -112,6 +112,16 @@ export default {
   '{n} Personen eingeladen': '{n} people invited',
   'Teilnehmer werden geladen': 'Loading attendees',
 
+  // components/MeetingCard.tsx
+  'Noch nicht beantwortet': 'Not answered yet',
+  'Deine Antwort: {answer}': 'Your response: {answer}',
+  'Zusagen': 'Accept',
+  'Organisiert von {name}': 'Organized by {name}',
+  'Die Besprechung wurde abgesagt.': 'The meeting was canceled.',
+  'Der Termin steht nicht (mehr) in deinem Kalender.': 'The event is not (or no longer) in your calendar.',
+  'Im Kalender anzeigen': 'Show in calendar',
+  'Der Termin zu dieser Einladung ließ sich nicht laden.': 'The event for this invitation could not be loaded.',
+
   // components/NewEventDialog.tsx
   'Titel fehlt': 'Add a title',
   'Das Ende muss nach dem Beginn liegen': 'The end must be after the start',
